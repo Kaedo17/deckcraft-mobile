@@ -381,3 +381,135 @@ fn the_ui_state_remembers_the_picker_view() {
     let read: UiState = serde_json::from_str("{}").unwrap();
     assert_eq!(read.picker_view, "list", "a file without it opens in the list view");
 }
+
+/// The shared-storage listing drawn through real egui, at the device's screen size: entering
+/// "Shared storage" shows every folder, each on its own row down the list — not one folder at
+/// the top with the rest of the box blank (the on-device bug). Set `DECKCRAFT_BROWSER_DUMP=1` to
+/// save the picture and dump the drawn texts and filled rects while investigating.
+/// A Save As browser entered into a shared root holding `folders`: the app-private directory and
+/// the shared root, both scratch, with the browser open on the shared root.
+fn shared_storage_browser(tag: &str, folders: &[&str]) -> (SlideApp, PathBuf, PathBuf) {
+    let app_dir = scratch(&format!("render-{tag}-app"));
+    let shared = scratch(&format!("render-{tag}-shared"));
+    std::fs::create_dir_all(app_dir.join("Documents")).unwrap();
+    for name in folders {
+        std::fs::create_dir(shared.join(name)).unwrap();
+    }
+    let mut app = SlideApp::new(
+        Session::new(),
+        Services {
+            app_files_dir: Some(app_dir.clone()),
+            shared_storage_root: Some(shared.clone()),
+            shared_storage_granted: Some(std::sync::Arc::new(|| true)),
+            ..Default::default()
+        },
+    );
+    app.session.execute("file.new", &json!({})).unwrap();
+    app.save_as_dialog("deckcraft");
+    {
+        let b = app.file_browser.open.as_mut().expect("the built-in browser serves the request");
+        assert!(b.open_shared(true), "the Shared storage tap enters the shared root");
+        assert_eq!(b.listing.as_ref().unwrap().entries.len(), folders.len(), "the shared root's folders are listed");
+    }
+    (app, app_dir, shared)
+}
+
+const FOLDERS: [&str; 10] = ["Android", "DCIM", "Documents", "Download", "Movies", "Music", "Notifications", "Pictures", "Podcasts", "Ringtones"];
+
+#[test]
+fn the_shared_storage_listing_draws_every_folder_down_the_list() {
+    let (app, app_dir, shared) = shared_storage_browser("list", &FOLDERS);
+    // The device's screen, landscape as the app locks it: 2712×1220 px at 480dpi is 904×406
+    // points. The browser's text fields and combos predate the accessible-name convention and
+    // lack one; this test is about the listing's geometry, not the a11y tree.
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(904.0, 406.0)).with_accessibility_check(false).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+
+    if std::env::var("DECKCRAFT_BROWSER_DUMP").is_ok() {
+        let path = std::env::temp_dir().join("deckcraft-browser-repro.png");
+        match h.render() {
+            Ok(img) => {
+                let _ = img.save(&path);
+                eprintln!("saved {}", path.display());
+            }
+            Err(e) => eprintln!("render failed: {e}"),
+        }
+        for s in h.output().shapes.iter() {
+            match &s.shape {
+                egui::Shape::Text(t) => eprintln!("TEXT {:?} at {:?} clip {:?}", t.galley.text(), t.pos, s.clip_rect),
+                egui::Shape::Rect(r) => eprintln!("RECT {:?} fill {:?}", r.rect, r.fill),
+                _ => {}
+            }
+        }
+    }
+
+    // Every folder is drawn, each on its own row below the last: the listing spreads down the
+    // box instead of stacking at the top.
+    let texts: Vec<(String, f32)> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos.y)),
+            _ => None,
+        })
+        .collect();
+    let mut ys = Vec::with_capacity(FOLDERS.len());
+    for name in FOLDERS {
+        let (_, y) = texts.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("the {name} folder is drawn in the listing"));
+        ys.push(*y);
+    }
+    for pair in ys.windows(2) {
+        assert!(pair[1] > pair[0], "each folder is a row below the last: {ys:?}");
+    }
+    assert!(ys.last().unwrap() - ys.first().unwrap() > 24.0, "the rows spread down the list, not stacked at the top: {ys:?}");
+    let _ = std::fs::remove_dir_all(&app_dir);
+    let _ = std::fs::remove_dir_all(&shared);
+}
+
+/// The icon views share the listing's row loop: the same single-band bug stacked every grid cell
+/// into one band, drawing all ten folders at a single y with their cells off past the right edge.
+/// At the device's viewport a Medium row holds several cells, so the folders must land on more
+/// than one row down the box.
+#[test]
+fn the_grid_listing_draws_its_cells_in_more_than_one_row() {
+    let (mut app, app_dir, shared) = shared_storage_browser("grid", &FOLDERS);
+    {
+        let b = app.file_browser.open.as_mut().expect("the built-in browser serves the request");
+        b.view = PickerView::Medium;
+    }
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(904.0, 406.0)).with_accessibility_check(false).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+
+    let names: Vec<(String, f32)> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos.y)),
+            _ => None,
+        })
+        .filter(|(n, _)| FOLDERS.contains(&n.as_str()))
+        .collect();
+    for name in FOLDERS {
+        assert!(names.iter().any(|(n, _)| n == name), "the {name} folder is drawn in the listing");
+    }
+    let mut ys: Vec<f32> = names.iter().map(|(_, y)| *y).collect();
+    ys.sort_by(f32::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    assert!(ys.len() >= 2, "the grid cells occupy more than one row down the list: {names:?}");
+    let _ = std::fs::remove_dir_all(&app_dir);
+    let _ = std::fs::remove_dir_all(&shared);
+}

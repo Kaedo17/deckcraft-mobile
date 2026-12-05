@@ -627,66 +627,71 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens, services: &crate::Services
                         ui.label(egui::RichText::new("No items to show.").small().color(t.text_dim));
                     });
                 }
-                // The entries this row shows: a list row is one entry, a grid row up to `cols`.
-                let from = range.start.saturating_mul(cols).min(entries.len());
-                let to = range.end.saturating_mul(cols).min(entries.len());
-                let shown = entries.get(from..to).unwrap_or(&[]);
-                let (row, _row_resp) = ui.allocate_exact_size(vec2(ui.available_width(), cell.height), Sense::hover());
-                for (i, e) in shown.iter().enumerate() {
-                    // A cell of its own width; a list row takes the whole width.
-                    let x0 = row.min.x + i as f32 * cell.width;
-                    let r = Rect::from_min_max(pos2(x0, row.min.y), pos2(x0 + cell.width, row.max.y));
-                    let resp = ui.interact(r, ui.scope_id().with(("builtin_file_browser_entry", &e.path)), Sense::click());
-                    if b.selected.as_ref() == Some(&e.path) {
-                        ui.painter().rect_filled(r, 2.0, t.selected);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(r, 2.0, t.hover);
-                    }
-                    let glyph = type_glyph(e.dir, &e.path);
-                    if cols == 1 {
-                        icons::paint(
-                            ui.painter(),
-                            Rect::from_center_size(pos2(r.min.x + 14.0, r.center().y), vec2(cell.glyph, cell.glyph)),
-                            glyph,
-                            t.text_dim,
-                            false,
-                        );
-                        ui.painter().with_clip_rect(r).text(
-                            pos2(r.min.x + 30.0, r.center().y),
-                            Align2::LEFT_CENTER,
-                            &e.name,
-                            font(cell.label),
-                            t.text,
-                        );
-                    } else {
-                        // The glyph above, its name below, both centred in the cell: the icon is the
-                        // entry's type, never a picture of the file's contents.
-                        let name_band = cell.label + 8.0;
-                        let gy = row.min.y + cell.height - name_band - cell.glyph * 0.5;
-                        icons::paint(
-                            ui.painter(),
-                            Rect::from_center_size(pos2(r.center().x, gy), vec2(cell.glyph, cell.glyph)),
-                            glyph,
-                            t.text_dim,
-                            false,
-                        );
-                        ui.painter().with_clip_rect(r).text(
-                            pos2(r.center().x, r.max.y - 2.0),
-                            Align2::CENTER_BOTTOM,
-                            &e.name,
-                            font(cell.label),
-                            t.text,
-                        );
-                    }
-                    if resp.double_clicked() {
-                        if e.dir {
-                            go = Some(e.path.clone());
-                        } else {
-                            clicked = Some(e.clone());
-                            pick = true;
+                // show_rows hands the whole visible range over at once, so each row gets its own
+                // band: one band for the entire range would lay every entry out past the right
+                // edge of the first row, leaving the box blank below the first entry.
+                for row_index in range {
+                    // The entries this row shows: a list row is one entry, a grid row up to `cols`.
+                    let from = row_index.saturating_mul(cols).min(entries.len());
+                    let to = row_index.saturating_add(1).saturating_mul(cols).min(entries.len());
+                    let shown = entries.get(from..to).unwrap_or(&[]);
+                    let (row, _row_resp) = ui.allocate_exact_size(vec2(ui.available_width(), cell.height), Sense::hover());
+                    for (i, e) in shown.iter().enumerate() {
+                        // A cell of its own width; a list row takes the whole width.
+                        let x0 = row.min.x + i as f32 * cell.width;
+                        let r = Rect::from_min_max(pos2(x0, row.min.y), pos2(x0 + cell.width, row.max.y));
+                        let resp = ui.interact(r, ui.scope_id().with(("builtin_file_browser_entry", &e.path)), Sense::click());
+                        if b.selected.as_ref() == Some(&e.path) {
+                            ui.painter().rect_filled(r, 2.0, t.selected);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(r, 2.0, t.hover);
                         }
-                    } else if resp.clicked() {
-                        clicked = Some(e.clone());
+                        let glyph = type_glyph(e.dir, &e.path);
+                        if cols == 1 {
+                            icons::paint(
+                                ui.painter(),
+                                Rect::from_center_size(pos2(r.min.x + 14.0, r.center().y), vec2(cell.glyph, cell.glyph)),
+                                glyph,
+                                t.text_dim,
+                                false,
+                            );
+                            ui.painter().with_clip_rect(r).text(
+                                pos2(r.min.x + 30.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                &e.name,
+                                font(cell.label),
+                                t.text,
+                            );
+                        } else {
+                            // The glyph above, its name below, both centred in the cell: the icon is the
+                            // entry's type, never a picture of the file's contents.
+                            let name_band = cell.label + 8.0;
+                            let gy = row.min.y + cell.height - name_band - cell.glyph * 0.5;
+                            icons::paint(
+                                ui.painter(),
+                                Rect::from_center_size(pos2(r.center().x, gy), vec2(cell.glyph, cell.glyph)),
+                                glyph,
+                                t.text_dim,
+                                false,
+                            );
+                            ui.painter().with_clip_rect(r).text(
+                                pos2(r.center().x, r.max.y - 2.0),
+                                Align2::CENTER_BOTTOM,
+                                &e.name,
+                                font(cell.label),
+                                t.text,
+                            );
+                        }
+                        if resp.double_clicked() {
+                            if e.dir {
+                                go = Some(e.path.clone());
+                            } else {
+                                clicked = Some(e.clone());
+                                pick = true;
+                            }
+                        } else if resp.clicked() {
+                            clicked = Some(e.clone());
+                        }
                     }
                 }
             });
