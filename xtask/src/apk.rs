@@ -184,8 +184,12 @@ fn keystore(release: bool) -> Result<(PathBuf, String), String> {
         (Some(_), None) => Err(format!("{pw_var} is not set (a release build needs both)")),
         (None, _) if release => Err(format!("{ks_var} is not set: signing a release APK is the owner's decision (AGENTS.md §10)")),
         (None, _) => {
-            let home =
-                std::env::var("HOME").ok().filter(|s| !s.trim().is_empty()).ok_or("HOME is not set, so Android's debug keystore cannot be found")?;
+            // A Windows shell sets `USERPROFILE`, not `HOME`.
+            let home = std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("neither HOME nor USERPROFILE is set, so Android's debug keystore cannot be found")?;
             let p = PathBuf::from(home).join(".android/debug.keystore");
             if !p.is_file() {
                 return Err(format!("no debug keystore at {}: run `cargo xtask apk` with {} set", p.display(), ks_var));
@@ -195,12 +199,18 @@ fn keystore(release: bool) -> Result<(PathBuf, String), String> {
     }
 }
 
+/// The build-tools executable named `name`. The SDK ships some tools with a platform suffix —
+/// `d8.bat`/`apksigner.bat` on Windows, bare `d8`/`apksigner` scripts elsewhere, and `aapt`/
+/// `zipalign` as `.exe` on Windows — so try the bare name and then the suffixes each platform
+/// uses, and run the first one that is a file.
 fn tool(tools: &Path, name: &str) -> Result<Command, String> {
-    let bin = tools.join(name);
-    if !bin.is_file() {
-        return Err(format!("{name} not found in {} (install it with sdkmanager)", tools.display()));
+    for candidate in [name.to_owned(), format!("{name}.exe"), format!("{name}.bat"), format!("{name}.cmd")] {
+        let bin = tools.join(&candidate);
+        if bin.is_file() {
+            return Ok(Command::new(bin));
+        }
     }
-    Ok(Command::new(bin))
+    Err(format!("{name} not found in {} (install it with sdkmanager)", tools.display()))
 }
 
 fn exec(mut cmd: Command, what: &str) -> Result<(), String> {
