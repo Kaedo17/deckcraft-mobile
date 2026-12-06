@@ -48,6 +48,7 @@ use craft::automation::args::{ControlOptions, EnvNames, FlagNames, OptionsError,
 use craft::automation::control::ControlChannel;
 use craft::automation::server::{Listening, ServerLimits, listen_with};
 use craft::behavior::placement::Defaults;
+#[cfg(not(target_os = "android"))]
 use craft::dialogs::service::{FilePanels, FileService};
 use craft::host::target::{Backend, ShellInfo};
 use craft::host::{AppInfo, Host, Wake};
@@ -71,6 +72,10 @@ const ICON_128: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/128x128
 
 struct App {
     app: SlideApp,
+    /// craft's native dialog panel: it owns the file dialogs and settles their answers each frame.
+    /// Android has none — rfd does not compile there — so the phone's file requests go to the
+    /// built-in browser instead (see `launch`).
+    #[cfg(not(target_os = "android"))]
     panels: FilePanels,
     _control: Option<Listening>,
     /// Android's Back, recorded by the activity's back callback (see [`BackPoll`]).
@@ -112,6 +117,7 @@ impl eframe::App for App {
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), frame);
         self.app.ui(ui);
+        #[cfg(not(target_os = "android"))]
         self.panels.pump(Some(frame));
     }
     fn on_exit(&mut self) {
@@ -119,20 +125,20 @@ impl eframe::App for App {
     }
 }
 
-fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exit: Option<Box<dyn FnOnce()>>) -> (Platform, FilePanels) {
-    let (service, panels) = FileService::new(wake);
+/// The platform shell every host runs. The file service wiring lives in `launch`: craft's native
+/// dialogs exist only where rfd compiles, and Android serves its file requests through the
+/// built-in browser instead.
+fn desktop_platform(install: InstallSpec, settings: Location, at_exit: Option<Box<dyn FnOnce()>>) -> Platform {
     let host = Host::builder(AppInfo {
         id: "deckcraft",
         name: deckcraft_ui_egui::os_window::name_for(deckcraft_ui_egui::os_window::identity()),
         version: env!("CARGO_PKG_VERSION"),
     })
     .icon_png(ICON_128)
-    // An agent's request in the open window reaches only the agent folders, also through the window's own reads and writes.
-    .files(Arc::new(deckcraft_ui_egui::confined_files::ConfinedFiles::new(Arc::new(service))))
     .i18n(deckcraft_ui_egui::i18n::host_i18n())
     .build();
     let frame = install.frame.as_ref().map_or(Frame::Native, |decision| decision.frame.clone());
-    (Platform { install, host, settings, intake: None, audio_out: None, control: None, frame, at_exit }, panels)
+    Platform { install, host, settings, intake: None, audio_out: None, control: None, frame, at_exit }
 }
 
 /// Saves the agent settings in `dir` (created when missing), replacing the file in one step, so a
@@ -563,7 +569,20 @@ fn launch(
                 app_dirs::config_dir().map_or(Location::Memory, Location::Dir)
             };
             let settings_location = settings.clone();
-            let (mut platform, panels) = desktop_platform(install, settings, wake, at_exit);
+            // craft's file service routes the host's pickers and the panels own the native dialogs
+            // that answer them. rfd, which craft's dialogs run on, does not compile for Android:
+            // the phone's host keeps its default file service (every picker answers Cancelled) and
+            // the built-in browser below serves its file requests instead.
+            #[cfg(not(target_os = "android"))]
+            let (file_service, panels) = FileService::new(wake);
+            let mut platform = desktop_platform(install, settings, at_exit);
+            #[cfg(not(target_os = "android"))]
+            {
+                // An agent's request in the open window reaches only the agent folders, also through
+                // the window's own reads and writes.
+                let host_files = Arc::new(deckcraft_ui_egui::confined_files::ConfinedFiles::new(Arc::new(file_service)));
+                platform.host = platform.host.with_files(host_files);
+            }
             platform.intake = Some(intake);
             // The output device clocks media; disabling audio leaves playback silent.
             platform.audio_out =
@@ -638,6 +657,7 @@ fn launch(
             }
             Ok(Box::new(App {
                 app,
+                #[cfg(not(target_os = "android"))]
                 panels,
                 _control: listening,
                 #[cfg(target_os = "android")]
@@ -691,6 +711,25 @@ mod tests {
             "platform-clipboard-system pulls in arboard, which has no Android backend; it belongs in a desktop-only target block, not the line every host shares: {lines:?}"
         );
         assert!(lines.iter().any(|l| l.contains("platform-clipboard-system")), "desktop must keep the system clipboard in a target block: {lines:?}");
+    }
+
+    /// rfd — the native dialog library behind craft's file pickers — has no Android backend and
+    /// does not compile there; `dialogs` is the craft feature that pulls it in. Like the clipboard
+    /// feature it must stay in a desktop-only target block, or the Android build fails on rfd.
+    /// Nothing on the PR's CI builds Android, so this manifest check is the guard.
+    #[test]
+    fn the_native_dialog_feature_stays_desktop_only() {
+        let manifest = include_str!("../Cargo.toml");
+        let lines: Vec<&str> = manifest.lines().map(str::trim_start).filter(|l| l.starts_with("craft = ")).collect();
+        let shared: &&str = lines
+            .iter()
+            .find(|l| l.contains("\"ui-app\"") && l.contains("\"window\""))
+            .unwrap_or_else(|| panic!("the shared craft line must exist: {lines:?}"));
+        assert!(
+            !shared.contains("dialogs"),
+            "dialogs pulls in rfd, which does not compile for Android; it belongs in a desktop-only target block, not the line every host shares: {lines:?}"
+        );
+        assert!(lines.iter().any(|l| l.contains("\"dialogs\"")), "desktop must keep the native dialogs in a target block: {lines:?}");
     }
 
     /// Android resolves the app-private storage once, before anything reads it; folders hang off
@@ -747,9 +786,13 @@ mod tests {
         let runs = std::rc::Rc::new(std::cell::Cell::new(0));
         let counted = runs.clone();
         let install = InstallSpec::new(ShellInfo::default(), Arc::new(craft::window::system::SystemWindows));
-        let (platform, panels) = desktop_platform(install, Location::Memory, Wake::none(), Some(Box::new(move || counted.set(counted.get() + 1))));
+        let at_exit: Option<Box<dyn FnOnce()>> = Some(Box::new(move || counted.set(counted.get() + 1)));
+        #[cfg(not(target_os = "android"))]
+        let (_service, panels) = FileService::new(Wake::none());
+        let platform = desktop_platform(install, Location::Memory, at_exit);
         let mut app = App {
             app: SlideApp::new(&ctx, platform).unwrap(),
+            #[cfg(not(target_os = "android"))]
             panels,
             _control: None,
             #[cfg(target_os = "android")]
