@@ -5,7 +5,7 @@ use craft::behavior::kurbo::{Rect as DocRect, Size};
 use craft::behavior::{Proposal, ZoomScheme};
 use craft::ui::canvas::{
     Canvas, CanvasScrollbars, NavigationOptions, PageBorder, PageFrame, Pasteboard, ScrollBounds, ShownBars, ToolHost, ViewTarget, WheelScheme,
-    canvas_space, tool_pass,
+    canvas_space, pan, tool_pass,
 };
 use craft::ui::contract::{Bind, Props, Show, ShowContainer, response_of};
 use craft::ui::display::{Shade, Text};
@@ -25,6 +25,7 @@ pub(crate) mod previews;
 mod rulers;
 pub(crate) mod text_host;
 pub(crate) mod tool;
+mod touch;
 
 pub(crate) use rulers::doc_unit;
 
@@ -106,7 +107,16 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
             let gifs = picture::slide_gifs(app, ui.input(|input| input.time));
             media::gif_buttons(app, ui, &space, &gifs);
         }
-        if let Some(pass) = tool_pass(&body.env) {
+        // A finger press is arbitrated before the tool host sees it (see `touch`): an early move
+        // pans the slide stack and the engine's marquee stands down for the rest of the press, a
+        // press the engine owns (a shape, caret, handle) is left to the engine, and a still hold
+        // past the arbiter's expiry lets the press grow a selection as a desktop drag does, which
+        // is also when egui's long-press opens the canvas menu. Mouse presses are never
+        // arbitrated, so desktop behaviour is untouched.
+        let engine_owned = app.session.tool.dragging() && !app.session.tool.marquee_press();
+        let verdict = response_of(ui, body.resolved.id).map(|resp| touch::verdict(ui, &resp, engine_owned));
+        let panning = matches!(verdict, Some(touch::TouchVerdict::Panning { .. }));
+        if !panning && let Some(pass) = tool_pass(&body.env) {
             let result = if !app.anim_preview_active()
                 && let Some(mut dropper) = crate::eyedropper::tool(app)
             {
@@ -122,6 +132,12 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
             if let Some(next) = result.view {
                 view = next;
             }
+        }
+        // A finger pan moves the view the way a Hand drag does: the document follows the finger.
+        // Where there is nothing to pan the canvas's own overscroll clamp answers, so a quick
+        // release on a fitted slide stays the engine's click.
+        if let Some(touch::TouchVerdict::Panning { delta }) = verdict {
+            pan(&mut view, delta);
         }
         app.canvas_view = view;
         if let Some(response) = response_of(ui, body.resolved.id) {

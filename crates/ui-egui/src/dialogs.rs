@@ -293,6 +293,15 @@ fn settle(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, spelled: &mu
 
 /// Advances dialogs inside the main window's single host lock for this pass.
 pub(crate) fn pump(app: &mut SlideApp, ctx: &Context) {
+    // The built-in browser (the file dialog on a host with no system picker) sits above the app
+    // dialogs: its Escape closes it first, whatever app dialog is open below; then it draws.
+    if app.file_browser.open.is_some() {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            crate::file_browser::cancel(app);
+            return;
+        }
+        crate::file_browser::show(app, ctx);
+    }
     WindowDialogs::of(ctx, &WindowKey::main()).with(|host| {
         let mut spelled = false;
         settle(app, ctx, host, &mut spelled);

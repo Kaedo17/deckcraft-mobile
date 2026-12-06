@@ -113,7 +113,7 @@ pub(super) fn zoom_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     if items.is_empty() {
         Text::new(if app.insert_zoom.kind == 1 { "The presentation has no sections. Add one with Home › Section." } else { "No slides." }).show(ui);
     }
-    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+    crate::widgets::panel_scroll(egui::ScrollArea::vertical()).max_height(260.0).show(ui, |ui| {
         Stack::new().show(ui, |ui, _| {
             for (i, label) in items.iter().enumerate() {
                 let was = app.insert_zoom.picked.contains(&i);

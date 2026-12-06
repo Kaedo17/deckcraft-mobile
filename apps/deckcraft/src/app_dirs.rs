@@ -7,6 +7,10 @@
 //! 2. The platform convention: macOS `~/Library/Application Support/DeckCraft`, Windows
 //!    `%APPDATA%\DeckCraft`, Linux `$XDG_CONFIG_HOME/deckcraft` or `~/.config/deckcraft`.
 //!
+//! Android has no per-user environment (`HOME` and `XDG_CONFIG_HOME` are unset), so the phone
+//! answers with the app-private storage resolved at launch ([`crate::android_storage`]): the
+//! settings folder under its base, and the AutoRecover copies beside it.
+//!
 //! DeckCraft has no portable mode and no `DECKCRAFT_CONFIG_DIR` override, so the stable resolution
 //! is exactly the one `main.rs` used before the Nightly channel; the `craft-nightly` fence
 //! ([`crate::profile_root`]) still refuses a `portable.txt` marker beside a nightly executable.
@@ -34,9 +38,17 @@ pub struct DataDir {
 /// The data directory for this process, resolved once.
 pub fn current() -> &'static DataDir {
     static DIR: OnceLock<DataDir> = OnceLock::new();
-    DIR.get_or_init(|| match crate::launch_profile::current().root() {
-        Some(root) => DataDir { dir: Some(root.to_path_buf()), mode: Mode::Override },
-        None => DataDir { dir: platform_dir(|key| std::env::var_os(key)), mode: Mode::Platform },
+    DIR.get_or_init(|| {
+        // Android has no per-user environment to resolve: the launch recorded the app-private
+        // storage before anything reads this (see `crate::android_storage`), and its config folder
+        // is the settings directory. Resolved once, so every caller gets that same decision.
+        #[cfg(target_os = "android")]
+        return DataDir { dir: crate::android_storage::config(), mode: Mode::Platform };
+        #[cfg(not(target_os = "android"))]
+        match crate::launch_profile::current().root() {
+            Some(root) => DataDir { dir: Some(root.to_path_buf()), mode: Mode::Override },
+            None => DataDir { dir: crate::platform_dir::platform_dir(|key| std::env::var_os(key)), mode: Mode::Platform },
+        }
     })
 }
 
@@ -45,13 +57,16 @@ pub fn config_dir() -> Option<PathBuf> {
     current().dir.clone()
 }
 
-pub use crate::platform_dir::platform_dir;
-
 /// The crash-recovery folder: inside the profile for Nightly, the platform's own folder for stable
 /// (`deckcraft_engine::recovery::default_dir`, which keeps autosaves out of the synced config).
 fn recovery_dir_for(current: &DataDir) -> Option<PathBuf> {
     match current {
         DataDir { dir: Some(root), mode: Mode::Override } => Some(root.join("Recovery")),
+        // Android: the engine's default keys off HOME/XDG, which a phone does not set; the
+        // AutoRecover copies live in the app-private storage beside the settings folder instead.
+        #[cfg(target_os = "android")]
+        _ => crate::android_storage::recovery(),
+        #[cfg(not(target_os = "android"))]
         _ => deckcraft_engine::recovery::default_dir(),
     }
 }
@@ -89,7 +104,7 @@ mod tests {
     fn platform_dirs_follow_the_platform_convention() {
         let home = if cfg!(windows) { r"C:\Users\me" } else { "/home/me" };
         let env = env(&[("HOME", home), ("APPDATA", r"C:\Users\me\AppData\Roaming"), ("XDG_CONFIG_HOME", "/xdg/config")]);
-        let dir = platform_dir(|k| env.get(k).cloned()).expect("a platform directory");
+        let dir = crate::platform_dir::platform_dir(|k| env.get(k).cloned()).expect("a platform directory");
         if cfg!(target_os = "macos") {
             assert_eq!(dir, PathBuf::from(home).join("Library/Application Support/DeckCraft"));
         } else if cfg!(windows) {

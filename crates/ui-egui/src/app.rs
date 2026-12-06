@@ -6,8 +6,8 @@ use super::state::{FilePlace, FilePurpose, LocatedPlace, RECENT_MAX, ViewMode};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{
-    AnimPreview, FileTarget, HashMap, InputTarget, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage, dialogs, doc_window, json,
-    media, menus, preview, qat, ribbon, show, sorter, status, toast,
+    AnimPreview, FileTarget, HashMap, InputTarget, Perf, Platform, Session, SlideApp, Target, UiRequest, Value, backstage, dialogs, doc_window,
+    file_browser, json, media, menus, preview, qat, ribbon, show, sorter, status, toast,
 };
 use craft::ui::contract::{Bind, CommandSet as _, Tracked};
 use craft::ui::runtime::commands::{CommandGate, CommandInput};
@@ -23,6 +23,8 @@ pub(crate) mod files;
 mod frame;
 mod input;
 mod keys;
+#[cfg(test)]
+mod modifier_stamp_tests;
 mod playback;
 
 pub(crate) use commands::GRID_SPACING_RANGE;
@@ -183,6 +185,10 @@ impl SlideApp {
             services: Services::default(),
             ui: saved.ui,
             squiggles,
+            file_browser: file_browser::State::default(),
+            pending_follow: None,
+            #[cfg(target_os = "android")]
+            android_modifiers: egui::Modifiers::NONE,
             thesaurus_query: String::new(),
             show: None,
             anim_preview: None,
@@ -332,6 +338,10 @@ impl SlideApp {
     }
 
     fn input_pass(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Android: winit's backend never emits `ModifiersChanged`, so shortcuts and the
+        // wheel/click modifiers egui-winit fills would all see an empty state.
+        #[cfg(target_os = "android")]
+        input::stamp_android_modifiers(&mut raw.events, &mut self.android_modifiers);
         self.withdraw_if_retargeted(ctx);
         if !Self::root_viewport_admitted(ctx) {
             return;
@@ -398,6 +408,9 @@ impl SlideApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates_ui::tick(self, ctx);
             self.take_file_answers();
+            // A built-in browser's answer is a picked path, same as an inbox result: applied on
+            // the next logic pass, not while the batch of a hidden frame is being discarded.
+            self.poll_file_browser();
         }
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
@@ -424,6 +437,8 @@ impl SlideApp {
         if !Self::root_viewport_admitted(&ctx) {
             return;
         }
+        // Fingertip hit bands on the scroll bars whenever a touch screen has been seen.
+        crate::widgets::touch_scroll_target(ui);
         // The language every label this pass draws is looked up in (Preferences › Language).
         let lang = crate::i18n::Lang::from_pref(&self.ui.language);
         crate::i18n::set_current(lang);

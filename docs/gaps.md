@@ -1,7 +1,8 @@
 # Where DeckCraft falls short of PowerPoint
 
-> **Last reviewed:** 2026-10-30 · **Last updated:** 2026-11-03 · **Change:** minor (English and German interface, #15; previous: trivial (run alternate language and reflection transforms survive saves; reused slide contents scale to the destination, picker thumbnails remain a gap; previous: trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-10-30 · **Last updated:** 2026-12-06 · **Change:** trivial (Android's Platforms section gains an entry: the slide sorter lost its finger-drag arbitration in upstream's TileGrid rewrite; previous: trivial (Android's Platforms section: Browse answers PowerPoint's View dropdown with type glyphs, and glyphing instead of thumbnailing entries is recorded as a gap; the signed APK is built by `cargo xtask apk` (cargo-apk plus Back's activity glue, whose record binds over JNI), and Back dismissing a dialog is checked on a Tab S11; the signed APK is published by this fork's `android.yml` workflow when a release tag is pushed, since shared CI has no Android job yet ([craft-common-actions#183](https://github.com/storytold/craft-common-actions/issues/183)); previous: trivial (Android port recorded as a Platforms section: its shortfalls are port gaps, not PowerPoint-parity gaps, so the ranked list and the parity scores are unchanged; previous: trivial (workflow-breaking regression fixed: Ctrl+C/X/V use the system clipboard again; #1414 to re-test on Windows; previous: trivial, run alternate language and reflection transforms survive saves; reused slide contents scale to the destination, picker thumbnails remain a gap; previous: trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged))))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-30 · **Last updated:** 2026-11-09 · **Change:** minor (legacy `.ppt` import landed; its entry lists what it leaves out; previous: trivial (workflow-breaking regression fixed: Ctrl+C/X/V use the system clipboard again; #1414 to re-test on Windows; previous: trivial, run alternate language and reflection transforms survive saves; reused slide contents scale to the destination, picker thumbnails remain a gap; previous: trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-10-30 · **Last updated:** 2026-11-03 · **Change:** minor (English and German interface, #15; previous: trivial (run alternate language and reflection transforms survive saves; reused slide contents scale to the destination, picker thumbnails remain a gap; previous: trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 Every known shortfall, one entry each, ranked by how much it stops someone who presents with
 PowerPoint from switching. This is the work list: pick from the top. Numbers are summarized in
@@ -370,10 +371,56 @@ Detail in [localization-parity.md](localization-parity.md).
   services; an offline rule-based Designer is in the catalogue (P2). Local models (speech-to-text
   for subtitles, translation) need an owner decision on licensed models. 20–40 h.
 
+## Platforms
+
+PowerPoint ships no Android version, so these are shortfalls of DeckCraft's own Android arm64 port
+(`android/arm64-port` in the fork, `ai.storyteller.deckcraft`), not PowerPoint-parity gaps: they are
+not in the ranked list above and they do not move the parity scores.
+
+- **Software-only video decode on Android**; no MediaCodec path. Same shortfall as the desktop
+  hardware-decode entry above, and it costs frames on a tablet. 6–12 h.
+- **No store packaging and no in-app update check** on Android: the signed APK is built with `cargo
+  xtask apk --release` (cargo-apk plus the activity glue's dex) and a private keystore — locally, or
+  by this fork's `android.yml` when you push a release tag, because shared CI has no Android job yet
+  ([storytold/craft-common-actions#183](https://github.com/storytold/craft-common-actions/issues/183));
+  that workflow retires when the shared one builds Android. No Google Play or F-Droid listing, and
+  `craft-update` is gated off Android, so an out-of-date install stays out of date until you rebuild
+  it. 2–4 h for a listing plus an update check.
+- **Some finger behaviour is verified only by a person**: adb's `input tap`/`input swipe` inject
+  through a virtual device that DeckCraft reads as a mouse, and injecting on the tablet's own
+  touchscreen with `input -d` delivers nothing at all, so a finger drag, a hold that pauses before
+  moving (the canvas's 0.55 s verdict) and a hold-then-drag selection cannot be driven from a
+  development machine. Chords, mouse hover, wheel and right-click need a keyboard and mouse attached.
+  The on-device pass is the owner's, on a real finger.
+- **The slide sorter has no finger-drag pan**: the port's row arbitration (`touch_row`: an early
+  finger move pans the list, a still hold grabs the tile for a drag) and the sorter's forced
+  drag-to-scroll lived on its own scroll area; upstream rewrote the sorter onto craft's `TileGrid`,
+  whose scroll inputs are wheel notches, a middle-button latch and its scroll bar, so the
+  arbitration has no landing spot there and `touch_row` has no call sites left. On a touch-only
+  tablet the sorter moves only by dragging its scroll bar (the window's fingertip band still
+  reaches it), and whether `TileGrid` gives a finger a tile drag needs checking on a real finger.
+  Re-establishing the finger pan is the work. 4–8 h.
+- **Shared storage only behind Android's "All files access" grant**; Android 10 targets scoped
+  storage, so nothing outside the app is offered there at all. Android's design, not a bug.
+- **Browse shows type glyphs, not thumbnails**: PowerPoint's Browse dialog thumbnails the files
+  themselves and opens at Large icons; DeckCraft's browser never reads a file's contents to list it,
+  so List and the Small/Medium/Large icon views draw a folder icon or the file's type glyph, and the
+  dialog opens at List. Cheap previews for pictures, video and decks are the work. 4–8 h.
+- **Clipboard text only**: `arboard` has no Android backend, so an image copied elsewhere cannot be
+  pasted, and clipboard chords typed into a text field rely on egui-winit's real `ModifiersChanged`,
+  which winit's Android backend never emits. AccessKit accessibility is off on Android too, as it has
+  no backend there.
+- **No single-instance forwarding** on Android: a second launch opens a second activity rather than
+  focusing the running one.
+- **Print and the photo-album dialog keep their desktop-only gaps**, unchanged by the port.
+
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-06 | trivial | Android's Platforms section gains an entry: the slide sorter lost its finger-drag arbitration when upstream rewrote the sorter onto craft's `TileGrid` (wheel notches, a middle-button latch and its scroll bar are its scroll inputs; the port's `touch_row` has no landing spot there and no call sites remain); ranked list and parity scores unchanged |
+| 2026-11-09 | trivial | Android's Platforms section: Browse answers PowerPoint's View dropdown (List and Small/Medium/Large icons) with type glyphs, and a new entry records that DeckCraft glyphs entries instead of thumbnailing files and opens at List; the release APK is built by `cargo xtask apk` (cargo-apk plus the activity glue's dex, which registers Android's back callback and records Back for DeckCraft's loop, bound over JNI because JNI's name lookup cannot see a library the framework loaded), and Back dismissing a dialog is checked on a Tab S11; a further entry notes that finger drags, holds and hold-then-drag selections can only be checked by a person on a real finger — adb injects a mouse, and `input -d` on the tablet's own touchscreen delivers nothing. Ranked list and parity scores unchanged |
+| 2026-11-08 | trivial | Android port shortfalls recorded as a Platforms section (software-only decode, no store package or update check, shared storage behind the grant, clipboard text only, no single-instance forwarding, print and photo album unchanged). Not PowerPoint gaps: ranked list and scores unchanged |
 | 2026-10-26 | trivial | The engine and UI soaks fail if resident memory grows by more than 256 MiB after warm-up (through `memory-stats`: Linux, Windows and macOS; only Linux runs in CI) |
 | 2026-11-02 | trivial | Run alternate-language metadata now survives native and PPTX saves; UI and proofing gaps remain; scores unchanged |
 | 2026-11-02 | trivial | PPTX reflection geometry is retained through native and PPTX resaves; no rendering parity claim |

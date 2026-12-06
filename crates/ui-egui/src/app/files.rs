@@ -1,13 +1,11 @@
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use craft::host::{PickId, PickRequest, Picked, WriteIntent};
 use deckcraft_engine::cmd::file::{WRITABLE_EXTENSIONS, format_for_path, mark_saved_snapshot, save_bytes, writable_format_for_path};
 use deckcraft_model::Presentation;
 
-use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
+use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, file_browser, json, media};
 use crate::PendingFile;
 
 /// The operation retained until its picker answers.
@@ -40,7 +38,11 @@ pub(crate) struct SaveTransfer {
     files: Vec<(String, Vec<u8>)>,
     write_on_answer: bool,
     save_as: bool,
-    batch: Rc<RefCell<SaveBatch>>,
+    /// `Arc`, not `Rc`: the Android built-in browser's save follow-up is a `Send` closure
+    /// (`SlideApp::open_browser_pick`), and the batch rides along with it. `Mutex`, not `RefCell`:
+    /// `Arc<RefCell<_>>` is `Send` only when the inside is `Sync`, and the batch is shared across
+    /// threads through that closure.
+    batch: Arc<Mutex<SaveBatch>>,
 }
 
 struct SaveBatch {
@@ -49,6 +51,15 @@ struct SaveBatch {
     outcome: SaveOutcome,
     instance: Option<Arc<()>>,
     deferred: bool,
+}
+
+/// Locks a save batch, recovering from a poisoned lock: the batch holds plain data, so a panic
+/// elsewhere cannot leave it inconsistent, and the batch's own writes never fail halfway.
+fn lock_batch(batch: &Mutex<SaveBatch>) -> std::sync::MutexGuard<'_, SaveBatch> {
+    match batch.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
 }
 
 /// The closing prompt's save result, including an outstanding file ticket.
@@ -97,6 +108,30 @@ fn purpose_of(purpose: &str) -> FilePurpose {
         "audio" => FilePurpose::Audio,
         "video" => FilePurpose::Video,
         _ => FilePurpose::Infer,
+    }
+}
+
+/// The file types the built-in browser lists for an Open request of `purpose`, mirroring
+/// [`open_request`]'s filters (a host with no system dialog lists one combined filter).
+fn pick_exts(purpose: &str) -> Vec<String> {
+    let exts: &[&str] = match purpose {
+        "picture" => &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"],
+        "audio" => &["wav", "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "aifc", "caf", "wma", "weba", "mka"],
+        "video" => &["mp4", "m4v", "mov", "webm", "mkv", "wmv"],
+        "theme" => &["thmx", "pptx", "potx", "ppsx"],
+        _ => &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps", "txt", "md", "rtf"],
+    };
+    exts.iter().map(|e| (*e).to_string()).collect()
+}
+
+/// The built-in browser's window title for an Open request of `purpose`, as the desktop dialog's.
+fn pick_title(purpose: &str) -> String {
+    match purpose {
+        "picture" => "Insert picture".to_string(),
+        "audio" => "Insert audio".to_string(),
+        "video" => "Insert video".to_string(),
+        "theme" => "Import theme".to_string(),
+        _ => "Open presentation".to_string(),
     }
 }
 
@@ -433,6 +468,23 @@ impl SlideApp {
 
     fn queue_file_pick(&mut self, purpose: &str, operation: FileOperation) {
         let target = self.capture_file_target();
+        if self.services.app_files_dir.is_some() {
+            // Android (no system dialog): the built-in browser picks the file; the answer runs the
+            // same follow-up a system pick's answer would (the Picked::Paths arm of
+            // [`SlideApp::take_file_answer`]), at the place captured before the browser opened.
+            self.open_browser_pick(file_browser::BrowserRequest::Open { title: pick_title(purpose), exts: pick_exts(purpose) }, move |app, path| {
+                let name = path.to_string_lossy().to_string();
+                if matches!(operation, FileOperation::Apply(FilePurpose::Open)) && open_command(&name) == Some("file.openBytes") {
+                    app.open_path_in_background(&name);
+                } else {
+                    match app.host.files().read(&path) {
+                        Ok(bytes) => app.apply_external_file(operation, target, &name, &bytes),
+                        Err(e) => app.set_status(e.to_string()),
+                    }
+                }
+            });
+            return;
+        }
         let ticket = self.host.files().pick(open_request(purpose));
         self.pending_files.push(PendingFile { ticket, operation, target });
     }
@@ -773,6 +825,62 @@ pub(crate) fn web_image_files(
 }
 
 impl SlideApp {
+    /// Serve `request` in the built-in file browser over the host's app-private storage: the
+    /// answer (or nothing, when cancelled) arrives on the next logic pass, which runs `follow`
+    /// exactly as the system dialog's answer would.
+    fn open_browser_pick<F>(&mut self, request: file_browser::BrowserRequest, follow: F)
+    where
+        F: FnOnce(&mut SlideApp, std::path::PathBuf) + Send + 'static,
+    {
+        let roots = self.services.app_files_dir.clone().map(|app| file_browser::Roots { app, shared: self.services.shared_storage_root.clone() });
+        let start = self.browser_start(&roots);
+        let (rx, browser) = file_browser::open_browser(request, start, roots);
+        self.file_browser.rx = Some(rx);
+        self.file_browser.open = Some(browser);
+        self.pending_follow = Some(Box::new(follow));
+    }
+
+    /// Where the browser opens: the folder it showed last, else the folder the current
+    /// presentation lives in, else the app's Documents folder — each only while it exists.
+    fn browser_start(&self, roots: &Option<file_browser::Roots>) -> std::path::PathBuf {
+        self.file_browser
+            .last_dir
+            .clone()
+            .filter(|d| d.is_dir())
+            .or_else(|| {
+                self.session
+                    .active()
+                    .and_then(|d| d.path.as_deref())
+                    .map(|p| std::path::Path::new(p).parent())
+                    .and_then(|d| d.map(std::path::Path::to_path_buf))
+                    .filter(|d| d.is_dir())
+            })
+            .or_else(|| roots.as_ref().map(file_browser::app_start).filter(|d| d.is_dir()))
+            .unwrap_or_else(|| std::path::PathBuf::from("/"))
+    }
+
+    /// Apply a built-in browser's answer once it closes: the picked path runs the pending
+    /// follow-up; a cancelled request is dropped, answering none like the system dialog's cancel.
+    pub(crate) fn poll_file_browser(&mut self) {
+        let received = self.file_browser.rx.as_mut().map(|rx| rx.try_recv());
+        match received {
+            Some(Ok(answer)) => {
+                self.file_browser.rx = None;
+                let follow = self.pending_follow.take();
+                // Cancelled, or nothing waiting: nothing to apply.
+                if let (Some(path), Some(follow)) = (answer, follow) {
+                    follow(self, path);
+                }
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                // The browser was dropped without answering (its sender died): nothing waits.
+                self.file_browser.rx = None;
+                self.pending_follow = None;
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => {}
+        }
+    }
+
     /// Takes only answered tickets; a second pass cannot replay an answer consumed by the first.
     pub(crate) fn take_file_answers(&mut self) {
         let tickets: Vec<PickId> = self.pending_files.iter().map(|p| p.ticket).collect();
@@ -850,11 +958,11 @@ impl SlideApp {
         if !self.host.files().browser_saves()
             && let Some(path) = own.as_ref()
         {
-            let batch = Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, instance: None, deferred: false }));
+            let batch = Arc::new(Mutex::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, instance: None, deferred: false }));
             let transfer =
                 SaveTransfer { snapshot: Some(snapshot), files: vec![(name, bytes)], write_on_answer: true, save_as: false, batch: batch.clone() };
             self.finish_save(transfer, Picked::Saved { path: PathBuf::from(path), file_type: None });
-            return batch.borrow().outcome.clone();
+            return lock_batch(&batch).outcome.clone();
         }
         self.submit_save(uid, Some(snapshot), vec![(name.clone(), bytes)], &name, own.is_none(), None)
     }
@@ -879,7 +987,7 @@ impl SlideApp {
     }
 
     fn document_save_pending(&self, uid: u64) -> bool {
-        self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some() && s.batch.borrow().uid == uid))
+        self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some() && lock_batch(&s.batch).uid == uid))
     }
 
     fn file_failure(&mut self, reason: String) -> SaveOutcome {
@@ -900,7 +1008,7 @@ impl SlideApp {
             return self.file_failure("There are no slides to export".into());
         }
         let browser = self.host.files().browser_saves();
-        let batch = Rc::new(RefCell::new(SaveBatch {
+        let batch = Arc::new(Mutex::new(SaveBatch {
             uid,
             remaining: if browser { files.len() } else { 1 },
             outcome: SaveOutcome::Saved,
@@ -913,6 +1021,29 @@ impl SlideApp {
             PickRequest::save("document").file_name(name).suggested_extension(ext).filter(ext, &[ext]).save_as(save_as)
         };
         let mut tickets = Vec::new();
+        if self.services.app_files_dir.is_some() && !browser {
+            // Android (no system dialog): the built-in browser picks the save path; the answer
+            // writes the captured files there and settles the batch, as a system dialog's answer
+            // would. Save As and an export share this path; only the title differs.
+            let ext = Path::new(suggested).extension().and_then(|s| s.to_str()).unwrap_or("deckcraft");
+            // The answer is deferred: the browser's follow-up settles the batch when it answers.
+            // Set before the request goes out, so the follow-up closure can take the batch with it.
+            lock_batch(&batch).deferred = true;
+            self.open_browser_pick(
+                file_browser::BrowserRequest::Save {
+                    title: if save_as { "Save As".into() } else { "Export".into() },
+                    name: suggested.to_string(),
+                    exts: vec![ext.to_string()],
+                },
+                move |app, path| {
+                    app.finish_save(
+                        SaveTransfer { snapshot, files, write_on_answer: true, save_as, batch: batch.clone() },
+                        Picked::Saved { path, file_type: None },
+                    );
+                },
+            );
+            return SaveOutcome::Pending;
+        }
         if browser {
             for (name, bytes) in files {
                 let ticket = self.host.files().save(request(&name), bytes);
@@ -942,7 +1073,7 @@ impl SlideApp {
         for ticket in tickets {
             self.take_file_answer(ticket);
         }
-        let mut batch = batch.borrow_mut();
+        let mut batch = lock_batch(&batch);
         if batch.remaining == 0 {
             batch.outcome.clone()
         } else {
@@ -952,7 +1083,7 @@ impl SlideApp {
     }
 
     fn finish_save(&mut self, transfer: SaveTransfer, picked: Picked) {
-        let uid = transfer.batch.borrow().uid;
+        let uid = lock_batch(&transfer.batch).uid;
         let name = transfer.files.first().map(|(name, _)| name.as_str()).unwrap_or("Presentation");
         let records = picked.records_file();
         let outcome = match picked {
@@ -987,7 +1118,7 @@ impl SlideApp {
         if transfer.snapshot.is_some() {
             self.save_settled(uid, outcome.clone());
         }
-        let mut batch = transfer.batch.borrow_mut();
+        let mut batch = lock_batch(&transfer.batch);
         batch.remaining -= 1;
         batch.outcome = match (&batch.outcome, &outcome) {
             (SaveOutcome::Failed(_), _) | (SaveOutcome::Cancelled, SaveOutcome::Saved | SaveOutcome::Downloaded) => batch.outcome.clone(),

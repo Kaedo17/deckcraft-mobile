@@ -56,9 +56,11 @@ pub mod toast;
 pub mod uifonts;
 
 mod app;
+mod file_browser;
 mod icon_sheet;
 mod services;
 mod state;
+pub mod widgets;
 
 use std::collections::HashMap;
 
@@ -218,6 +220,15 @@ pub struct SlideApp {
     pub ui: UiState,
     /// Spelling marks checked through the installed host's job service.
     pub squiggles: squiggles::Squiggles,
+    /// The built-in file browser serving a pending pick on a host with no system dialog
+    /// (Android); its answer is applied by [`SlideApp::poll_file_browser`] on the next logic pass.
+    pub(crate) file_browser: file_browser::State,
+    /// What the browser's answer runs: the same follow-up the system dialog's answer took.
+    pending_follow: Option<Box<dyn FnOnce(&mut SlideApp, std::path::PathBuf) + Send>>,
+    /// Modifier keys as this device's key events report them (Android only: winit's backend
+    /// reports no modifier state there — see `app::input::stamp_android_modifiers`).
+    #[cfg(target_os = "android")]
+    android_modifiers: egui::Modifiers,
     /// The word looked up in the Thesaurus pane.
     pub thesaurus_query: String,
     /// The running slide show.
@@ -276,6 +287,8 @@ mod datetime_tests;
 mod eyedropper_tests;
 #[cfg(test)]
 mod field_frame_tests;
+#[cfg(test)]
+mod file_browser_tests;
 #[cfg(test)]
 mod gpu_lock;
 #[cfg(test)]

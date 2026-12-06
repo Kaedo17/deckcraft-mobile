@@ -1340,6 +1340,30 @@ fn interface_size_applies_when_the_slider_is_let_go() {
     assert!(crate::dialogs::modal_open(&harness.ctx), "Preferences stays open");
 }
 
+/// The tablet floor: a finger (or mouse) pulled left of the old 75% floor reaches 50%, so a
+/// landscape tablet tab isn't stuck at "too big" (roadmap §I).
+#[test]
+fn interface_size_reaches_the_half_size_floor() {
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    harness.run_steps(2);
+    harness.state_mut().run("app.preferences", json!({})).unwrap();
+    harness.run_steps(4);
+    let rect = harness.query_all_by_role_and_label(egui::accesskit::Role::Slider, "Interface size").next().expect("the Interface size slider").rect();
+    let from = rect.left_center() + egui::vec2(4.0, 0.0);
+    harness.hover_at(from);
+    harness.run_steps(1);
+    harness.drag_at(from);
+    harness.run_steps(1);
+    for k in 1..=4 {
+        harness.hover_at(egui::pos2(rect.min.x - 40.0 * k as f32, rect.center().y));
+        harness.run_steps(1);
+    }
+    harness.drop_at(egui::pos2(rect.min.x - 40.0, rect.center().y));
+    harness.run_steps(2);
+    let after = harness.state().ui.ui_scale;
+    assert!((after - 0.5).abs() < 0.01, "the slider floor is half size: got {after}");
+}
+
 /// The Format Shape fill page exposes one named Transparency slider.
 #[test]
 fn preferences_and_format_pane_name_every_input() {

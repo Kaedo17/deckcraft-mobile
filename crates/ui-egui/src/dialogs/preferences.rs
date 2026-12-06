@@ -340,7 +340,8 @@ impl PreferencesModel for PreferencesDialog {
     fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool {
         match key {
             "uiScale" => {
-                let response = SliderField::new(tl!("Interface size"), Bind::bound(&mut self.scale_shown), 0.75..=1.75)
+                // The floor is half size (roadmap §I: a landscape tablet must not be stuck at 75%).
+                let response = SliderField::new(tl!("Interface size"), Bind::bound(&mut self.scale_shown), 0.5..=1.75)
                     .layout(SliderFieldLayout::Inline)
                     .field_decimals(FieldDecimals::Fixed(2))
                     .show(ui);
