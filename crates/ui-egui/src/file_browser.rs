@@ -14,12 +14,19 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
+use egui::{Align2, Color32, Rect, Sense, Ui, pos2, vec2};
+
+use craft::theme::ControlSize;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::primitives::{IconSpec, paint_icon};
+use craft::ui::runtime::env::Env;
+use craft::ui::style::StyleColor;
+use craft_i18n::Direction;
 
 use crate::SlideApp;
 use crate::icons;
 use crate::theme::{Tokens, font};
-use crate::widgets;
 
 /// At most this many entries are listed; a bigger folder shows the first ones and says so.
 const MAX_LISTED: usize = 5000;
@@ -132,6 +139,13 @@ pub(crate) fn type_glyph(dir: bool, path: &Path) -> icons::Icon {
         "csv" | "xlsx" | "xls" => icons::Icon::Table,
         _ => icons::Icon::File,
     }
+}
+
+/// Draws an entry's type glyph in `ink`: a registered DeckCraft icon (the same set the ribbon
+/// draws from), painted centred in `rect` in the theme's colour.
+fn paint_glyph(ui: &Ui, rect: Rect, glyph: icons::Icon, ink: Color32) {
+    let env = Env::of(ui);
+    paint_icon(ui.painter(), &env.tokens, Direction::Ltr, rect, &IconSpec::svg(glyph.id()).color(StyleColor(ink)));
 }
 
 /// The browser while it is open, the folder it showed last (where it opens next time), and the
@@ -522,6 +536,14 @@ pub(crate) fn cancel(app: &mut SlideApp) {
 /// Draw the browser, if it is open (called from [`crate::dialogs`] with the other dialogs). It
 /// sits above the app dialogs: its Escape closes it first.
 pub(crate) fn show(app: &mut SlideApp, ctx: &egui::Context) {
+    // The browser floats above the app and joins no container's flow, so a craft measuring run of
+    // the body around it has nothing of the browser's to measure. Drawing it in that run too would
+    // claim its controls' ids twice in one pass — once by the measuring run's open stage, once by
+    // the real run's — and the duplicate-id assertion rejects the second claim. Only the real run,
+    // the one that paints and takes the input, shows it; a measuring run skips it whole.
+    if craft::ui::runtime::measure::active(ctx) {
+        return;
+    }
     let Some(mut b) = app.file_browser.open.take() else { return };
     let t = Tokens::get(ctx);
     let title = b.request.title().to_string();
@@ -560,10 +582,10 @@ pub(crate) fn show(app: &mut SlideApp, ctx: &egui::Context) {
 fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens, services: &crate::Services) -> Option<Option<PathBuf>> {
     let mut location_done = false;
     ui.horizontal(|ui| {
-        if widgets::small_button(ui, icons::Icon::ChevronUp, "Up one level", true, false).clicked() {
+        if Button::new("Up one level").icon(icons::Icon::ChevronUp.id()).size(ControlSize::Sm).show(ui).clicked() {
             b.up();
         }
-        if widgets::small_button(ui, icons::Icon::Home, "Home folder", true, false).clicked()
+        if Button::new("Home folder").icon(icons::Icon::Home.id()).size(ControlSize::Sm).show(ui).clicked()
             && let Some(h) = b.home_target()
         {
             b.navigate(h);
@@ -648,12 +670,11 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens, services: &crate::Services
                         }
                         let glyph = type_glyph(e.dir, &e.path);
                         if cols == 1 {
-                            icons::paint(
-                                ui.painter(),
+                            paint_glyph(
+                                ui,
                                 Rect::from_center_size(pos2(r.min.x + 14.0, r.center().y), vec2(cell.glyph, cell.glyph)),
                                 glyph,
                                 t.text_dim,
-                                false,
                             );
                             ui.painter().with_clip_rect(r).text(
                                 pos2(r.min.x + 30.0, r.center().y),
@@ -667,13 +688,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens, services: &crate::Services
                             // entry's type, never a picture of the file's contents.
                             let name_band = cell.label + 8.0;
                             let gy = row.min.y + cell.height - name_band - cell.glyph * 0.5;
-                            icons::paint(
-                                ui.painter(),
-                                Rect::from_center_size(pos2(r.center().x, gy), vec2(cell.glyph, cell.glyph)),
-                                glyph,
-                                t.text_dim,
-                                false,
-                            );
+                            paint_glyph(ui, Rect::from_center_size(pos2(r.center().x, gy), vec2(cell.glyph, cell.glyph)), glyph, t.text_dim);
                             ui.painter().with_clip_rect(r).text(
                                 pos2(r.center().x, r.max.y - 2.0),
                                 Align2::CENTER_BOTTOM,
@@ -737,7 +752,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens, services: &crate::Services
         }
         let before = b.filter;
         let current = b.filters.get(b.filter).map(|(l, _)| l.clone()).unwrap_or_default();
-        craft_ui::ComboBox::from_id_salt("builtin_file_browser_type").selected_text(current).width(150.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("builtin_file_browser_type").selected_text(current).width(150.0).show_ui(ui, |ui| {
             for (i, (l, _)) in b.filters.iter().enumerate() {
                 ui.selectable_value(&mut b.filter, i, l.as_str());
             }
@@ -746,7 +761,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens, services: &crate::Services
         // PowerPoint's View dropdown: the same entries, as a list or as icons of three sizes. The
         // choice is remembered in `ui.json`, so the next dialog opens the way this one was browsed.
         let before_view = b.view;
-        craft_ui::ComboBox::from_id_salt("builtin_file_browser_view").selected_text(b.view.label()).width(120.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("builtin_file_browser_view").selected_text(b.view.label()).width(120.0).show_ui(ui, |ui| {
             for v in PickerView::ALL {
                 ui.selectable_value(&mut b.view, v, v.label());
             }

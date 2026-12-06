@@ -1,10 +1,11 @@
 //! DeckCraft's app-private Android storage. Android gives an app one writable directory (the
 //! activity's internal data path); `HOME` and `XDG_CONFIG_HOME` are unset, so preferences, the log
 //! file, AutoRecover copies and the in-app browser's Documents folder all hang off that one base.
-//! The desktop resolves its settings folder from the environment instead (see [`crate::config_dir`]).
+//! The desktop resolves its settings folder from the environment instead (see
+//! [`crate::app_dirs::config_dir`]).
 //!
 //! Resolved once, before anything reads it: an Android launch records the activity's internal data
-//! directory in [`set`] at the top of `run_inner`. Every folder helper creates the folder it names
+//! directory in [`set`] at the top of `launch`. Every folder helper creates the folder it names
 //! and returns `None` when storage is unresolved or creation fails — callers degrade exactly as
 //! they do on a desktop with no settings directory.
 

@@ -5,6 +5,7 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::channel;
 
 use serde_json::json;
@@ -117,15 +118,33 @@ fn inside_root_accepts_only_the_root() {
 fn app_files_dir_serves_save_as_in_the_browser() {
     let base = scratch("android-route");
     std::fs::create_dir_all(base.join("Documents")).unwrap();
-    let mut app = SlideApp::new(Session::new(), Services { app_files_dir: Some(base.clone()), ..Default::default() });
-    app.session.execute("file.new", &json!({})).unwrap();
-    app.save_as_dialog("deckcraft");
+    let mut h = crate::test_harness::harness_with(
+        Session::new(),
+        Services { app_files_dir: Some(base.clone()), ..Default::default() },
+        egui_kittest::Harness::builder(),
+        // The production native host: picks answer Cancelled (the built-in browser is the only
+        // picker, as on Android) and reads and writes go to the file system, so the browser's
+        // answer lands a real file where the harness's scripted host would keep it in memory.
+        |platform| {
+            platform.host = craft::host::Host::builder(craft::host::AppInfo {
+                id: "deckcraft",
+                name: crate::flavor::app_name(),
+                version: crate::flavor::version(),
+            })
+            .files(Arc::new(craft::host::NoPickFiles::default()))
+            .build();
+        },
+    );
     {
+        let app = h.state_mut();
+        app.session.execute("file.new", &json!({})).unwrap();
+        app.save_as_dialog("deckcraft");
         let b = app.file_browser.open.as_ref().expect("the built-in browser serves the request");
         assert_eq!(b.roots.as_ref().map(|r| r.app.clone()), Some(base.clone()), "clamped to the host's root");
         assert_eq!(b.dir, base.join("Documents"), "starts in the app's Documents");
         assert_eq!(b.name, "Presentation1.deckcraft", "the save name pre-fills the field (the new document's title)");
     }
+    let app = h.state_mut();
     assert!(app.session.active().is_some_and(|d| d.path.is_none()), "the pick is pending: nothing saved yet");
     let path = base.join("Documents").join("novel.deckcraft");
     {
@@ -133,7 +152,7 @@ fn app_files_dir_serves_save_as_in_the_browser() {
         b.name = "novel".into();
         assert_eq!(b.accept(), Step::Pick(path.clone()), "the typed name is picked");
     }
-    close(&mut app, Some(path));
+    close(app, Some(path));
     app.poll_file_browser();
     let saved = base.join("Documents").join("novel.deckcraft");
     assert!(saved.is_file(), "the answer saves into the browser's Documents");
@@ -146,7 +165,8 @@ fn app_files_dir_serves_save_as_in_the_browser() {
 /// answers none.
 #[test]
 fn no_app_files_dir_answers_none_without_a_browser() {
-    let mut app = SlideApp::new(Session::new(), Services::default());
+    let mut h = crate::test_harness::harness_with(Session::new(), Services::default(), egui_kittest::Harness::builder(), |_| {});
+    let app = h.state_mut();
     app.session.execute("file.new", &json!({})).unwrap();
     app.save_as_dialog("deckcraft");
     assert!(app.file_browser.open.is_none(), "no browser without a host's root");
@@ -161,11 +181,17 @@ fn no_app_files_dir_answers_none_without_a_browser() {
 fn cancelling_the_browser_answers_none() {
     let base = scratch("cancel");
     std::fs::create_dir_all(base.join("Documents")).unwrap();
-    let mut app = SlideApp::new(Session::new(), Services { app_files_dir: Some(base.clone()), ..Default::default() });
+    let mut h = crate::test_harness::harness_with(
+        Session::new(),
+        Services { app_files_dir: Some(base.clone()), ..Default::default() },
+        egui_kittest::Harness::builder(),
+        |_| {},
+    );
+    let app = h.state_mut();
     app.session.execute("file.new", &json!({})).unwrap();
     app.save_as_dialog("deckcraft");
     assert!(app.file_browser.open.is_some());
-    cancel(&mut app);
+    cancel(app);
     assert!(app.file_browser.open.is_none());
     app.poll_file_browser();
     assert!(app.pending_follow.is_none(), "the cancelled request is gone");
@@ -260,10 +286,13 @@ fn a_shared_root_offered_by_the_host_reaches_the_browser() {
     let base = scratch("shared-route");
     let shared = scratch("shared-route-shared");
     std::fs::create_dir_all(base.join("Documents")).unwrap();
-    let mut app = SlideApp::new(
+    let mut h = crate::test_harness::harness_with(
         Session::new(),
         Services { app_files_dir: Some(base.clone()), shared_storage_root: Some(shared.clone()), ..Default::default() },
+        egui_kittest::Harness::builder(),
+        |_| {},
     );
+    let app = h.state_mut();
     app.session.execute("file.new", &json!({})).unwrap();
     app.save_as_dialog("deckcraft");
     let b = app.file_browser.open.as_ref().expect("the built-in browser serves the request");
@@ -387,15 +416,16 @@ fn the_ui_state_remembers_the_picker_view() {
 /// the top with the rest of the box blank (the on-device bug). Set `DECKCRAFT_BROWSER_DUMP=1` to
 /// save the picture and dump the drawn texts and filled rects while investigating.
 /// A Save As browser entered into a shared root holding `folders`: the app-private directory and
-/// the shared root, both scratch, with the browser open on the shared root.
-fn shared_storage_browser(tag: &str, folders: &[&str]) -> (SlideApp, PathBuf, PathBuf) {
+/// the shared root, both scratch, with the browser open on the shared root, on a harness sized to
+/// the device's viewport.
+fn shared_storage_browser(tag: &str, folders: &[&str]) -> (egui_kittest::Harness<'static, SlideApp>, PathBuf, PathBuf) {
     let app_dir = scratch(&format!("render-{tag}-app"));
     let shared = scratch(&format!("render-{tag}-shared"));
     std::fs::create_dir_all(app_dir.join("Documents")).unwrap();
     for name in folders {
         std::fs::create_dir(shared.join(name)).unwrap();
     }
-    let mut app = SlideApp::new(
+    let mut h = crate::test_harness::harness_with(
         Session::new(),
         Services {
             app_files_dir: Some(app_dir.clone()),
@@ -403,32 +433,28 @@ fn shared_storage_browser(tag: &str, folders: &[&str]) -> (SlideApp, PathBuf, Pa
             shared_storage_granted: Some(std::sync::Arc::new(|| true)),
             ..Default::default()
         },
+        egui_kittest::Harness::builder().with_size(egui::vec2(904.0, 406.0)).with_accessibility_check(false),
+        |_| {},
     );
-    app.session.execute("file.new", &json!({})).unwrap();
-    app.save_as_dialog("deckcraft");
     {
+        let app = h.state_mut();
+        app.session.execute("file.new", &json!({})).unwrap();
+        app.save_as_dialog("deckcraft");
         let b = app.file_browser.open.as_mut().expect("the built-in browser serves the request");
         assert!(b.open_shared(true), "the Shared storage tap enters the shared root");
         assert_eq!(b.listing.as_ref().unwrap().entries.len(), folders.len(), "the shared root's folders are listed");
     }
-    (app, app_dir, shared)
+    (h, app_dir, shared)
 }
 
 const FOLDERS: [&str; 10] = ["Android", "DCIM", "Documents", "Download", "Movies", "Music", "Notifications", "Pictures", "Podcasts", "Ringtones"];
 
 #[test]
 fn the_shared_storage_listing_draws_every_folder_down_the_list() {
-    let (app, app_dir, shared) = shared_storage_browser("list", &FOLDERS);
+    let (mut h, app_dir, shared) = shared_storage_browser("list", &FOLDERS);
     // The device's screen, landscape as the app locks it: 2712×1220 px at 480dpi is 904×406
     // points. The browser's text fields and combos predate the accessible-name convention and
     // lack one; this test is about the listing's geometry, not the a11y tree.
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(904.0, 406.0)).with_accessibility_check(false).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
     h.run_steps(3);
 
     if std::env::var("DECKCRAFT_BROWSER_DUMP").is_ok() {
@@ -479,18 +505,12 @@ fn the_shared_storage_listing_draws_every_folder_down_the_list() {
 /// than one row down the box.
 #[test]
 fn the_grid_listing_draws_its_cells_in_more_than_one_row() {
-    let (mut app, app_dir, shared) = shared_storage_browser("grid", &FOLDERS);
+    let (mut h, app_dir, shared) = shared_storage_browser("grid", &FOLDERS);
     {
+        let app = h.state_mut();
         let b = app.file_browser.open.as_mut().expect("the built-in browser serves the request");
         b.view = PickerView::Medium;
     }
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(904.0, 406.0)).with_accessibility_check(false).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
     h.run_steps(3);
 
     let names: Vec<(String, f32)> = h

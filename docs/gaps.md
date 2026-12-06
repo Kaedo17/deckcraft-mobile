@@ -1,6 +1,8 @@
 # Where DeckCraft falls short of PowerPoint
 
-> **Last reviewed:** 2026-10-30 · **Last updated:** 2026-11-09 · **Change:** trivial (Android's Platforms section: Browse answers PowerPoint's View dropdown with type glyphs, and glyphing instead of thumbnailing entries is recorded as a gap; the signed APK is built by `cargo xtask apk` (cargo-apk plus Back's activity glue, whose record binds over JNI), and Back dismissing a dialog is checked on a Tab S11; the signed APK is published by this fork's `android.yml` workflow when a release tag is pushed, since shared CI has no Android job yet ([craft-common-actions#183](https://github.com/storytold/craft-common-actions/issues/183)); previous: trivial (Android port recorded as a Platforms section: its shortfalls are port gaps, not PowerPoint-parity gaps, so the ranked list and the parity scores are unchanged; previous: trivial (workflow-breaking regression fixed: Ctrl+C/X/V use the system clipboard again; #1414 to re-test on Windows; previous: trivial, run alternate language and reflection transforms survive saves; reused slide contents scale to the destination, picker thumbnails remain a gap; previous: trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged)) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-10-30 · **Last updated:** 2026-12-06 · **Change:** trivial (Android's Platforms section gains an entry: the slide sorter lost its finger-drag arbitration in upstream's TileGrid rewrite; previous: trivial (Android's Platforms section: Browse answers PowerPoint's View dropdown with type glyphs, and glyphing instead of thumbnailing entries is recorded as a gap; the signed APK is built by `cargo xtask apk` (cargo-apk plus Back's activity glue, whose record binds over JNI), and Back dismissing a dialog is checked on a Tab S11; the signed APK is published by this fork's `android.yml` workflow when a release tag is pushed, since shared CI has no Android job yet ([craft-common-actions#183](https://github.com/storytold/craft-common-actions/issues/183)); previous: trivial (Android port recorded as a Platforms section: its shortfalls are port gaps, not PowerPoint-parity gaps, so the ranked list and the parity scores are unchanged; previous: trivial (workflow-breaking regression fixed: Ctrl+C/X/V use the system clipboard again; #1414 to re-test on Windows; previous: trivial, run alternate language and reflection transforms survive saves; reused slide contents scale to the destination, picker thumbnails remain a gap; previous: trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged))))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-10-30 · **Last updated:** 2026-11-09 · **Change:** minor (legacy `.ppt` import landed; its entry lists what it leaves out; previous: trivial (workflow-breaking regression fixed: Ctrl+C/X/V use the system clipboard again; #1414 to re-test on Windows; previous: trivial, run alternate language and reflection transforms survive saves; reused slide contents scale to the destination, picker thumbnails remain a gap; previous: trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-10-30 · **Last updated:** 2026-11-03 · **Change:** minor (English and German interface, #15; previous: trivial (run alternate language and reflection transforms survive saves; reused slide contents scale to the destination, picker thumbnails remain a gap; previous: trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 Every known shortfall, one entry each, ranked by how much it stops someone who presents with
 PowerPoint from switching. This is the work list: pick from the top. Numbers are summarized in
@@ -21,7 +23,7 @@ revision history.
 | 2 | Data loss and crashes on common paths (#60, #40, #59) | Stability | B | 6–12 | this file |
 | 3 | PPTX round trip drops media playback options (#74) | File format | B | 2–4 | [file-format-parity.md](file-format-parity.md) |
 | 4 | SVG pictures don't render (EMF/WMF do) | File format | B | 4–8 | [file-format-parity.md](file-format-parity.md) |
-| 5 | No localization: English only | Localization | B (infra + 5 languages) | 55–90 | [localization-parity.md](localization-parity.md) |
+| 5 | Localization: English and German only | Localization | B (4 more languages) | 45–80 | [localization-parity.md](localization-parity.md) |
 | 6 | No printing | Feature | B | 5–8 | [file-format-parity.md](file-format-parity.md) |
 | 7 | Fonts: only Regular, Bold and Italic faces (#69) | Feature | B | 3–5 | [ui-parity.md](ui-parity.md) |
 | 8 | Image paste fails on Windows (#1414); Linux not re-checked | Feature | B | 2–4 | [ui-parity.md](ui-parity.md) |
@@ -48,7 +50,7 @@ revision history.
 - **Estimate:** 4–8 h (backend probing outside the process or a safe-mode fallback, a software
   renderer path). Needs a tester with the hardware. **Beta blocker.**
 
-### Soak testing has no memory or timing budgets
+### Soak memory budgets run in CI on Linux only
 - **Evidence:** `crates/engine/src/soak_tests.rs` runs seeded random command sequences over a
   ~100-slide deck (validity, selection, undo/redo exactness, bounded undo, save/reopen in both
   formats every 100 steps); `DECKCRAFT_SOAK_STEPS` runs it long. It found a chart `clamp` panic
@@ -56,15 +58,13 @@ revision history.
   seeded random clicks, drags, keys (plain, Ctrl, Shift), typing and scrolling over the sample
   deck, checking document validity, bounded undo/journal/thumbnail/texture caches, zero caught
   command and render panics (`Session::panics_caught`, `deckcraft_render::panics_caught`) and a
-  mean frame under 250 ms; 4 × 3000-action runs are clean.
-- **Impact:** long-session crash rate is sampled in CI; RSS is not measured directly.
-- **Estimate:** 1–2 h (RSS sampling per platform).
-
-### A control-server timing test may fail under load
-- **Evidence:** `silent_refused_peers_do_not_delay_the_next_refusal` in
-  `apps/deckcraft/src/control_server.rs` asserts that a refusal arrives in under 1 s, so it can
-  fail on a busy machine although the server behaves correctly.
-- **Estimate:** under 1 h (a looser bound or a logical clock).
+  mean frame under 250 ms; 4 × 3000-action runs are clean. Both soaks also sample resident memory
+  (`memory-stats`: `/proc` on Linux, `GetProcessMemoryInfo` on Windows, Mach task info on macOS)
+  after a quarter of the run and fail if it then grows by more than 256 MiB.
+- **Impact:** long-session crash rate is sampled in CI; the RSS budget is only exercised on Linux
+  (`ci.yml`), and the Windows and macOS code paths have never run in CI. The engine soak has no
+  wall-time budget.
+- **Estimate:** 1 h (a Windows and macOS test job; a timing budget).
 
 ## File formats
 
@@ -117,12 +117,18 @@ Detail in [file-format-parity.md](file-format-parity.md).
 - **Impact:** macro decks can't be opened even to view.
 - **Estimate:** 2–4 h (content types; keep `vbaProject.bin` untouched without running it).
 
-### No legacy `.ppt`/`.pot`/`.pps` import
-- **Evidence:** PowerPoint for Mac still opens and saves the 97–2003 binary formats
-  (`CFBundleDocumentTypes`); DeckCraft doesn't read them.
-- **Impact:** archives of older decks don't open.
-- **Estimate:** 20–35 h (import only, from the public [MS-PPT] spec). Owner decision whether it's
-  worth it.
+### Legacy `.ppt` import is partial
+- **Evidence:** `crates/ppt` opens PowerPoint 97–2003 files (slides, masters, text and styles, shapes,
+  pictures, notes) but leaves out transitions, animations, hyperlinks and actions, sounds and
+  video; tables arrive as grouped shapes, OLE objects and charts as their preview pictures, WordArt
+  as plain text; PICT pictures don't show, and embossed text is plain. Only checked against decks
+  built in tests and one outside lecture deck: committed tests use files built from records (no
+  PowerPoint-made files, AGENTS.md §1.1), so real decks need a corpus of files we own, kept in a
+  separate repository.
+- **Impact:** old decks open with their text, layout and pictures, but lose their motion, links,
+  sounds and video. Tables, OLE objects, charts and WordArt come in degraded and can't be edited as
+  such. PICT pictures are missing, and embossed text comes in plain.
+- **Estimate:** 10–18 h (transitions and build effects, interactive info, tables, a corpus).
 
 ### No OpenDocument `.odp`
 - **Evidence:** PowerPoint opens and saves `.odp`.
@@ -295,8 +301,7 @@ agile encryption), ink to text and math beyond Ink to Shape (6–10 h), 3-D mode
 
 Detail in [ui-parity.md](ui-parity.md).
 
-- **No native macOS menu bar.** `menus::menu_tree()` exists but nothing installs it. 3–5 h. **Beta
-  blocker.**
+- **No native macOS menu bar.** 3–5 h. **Beta blocker.**
 - **Format Shape pane thinner than PowerPoint's** (Fill/Line/Effects/Size/Text Box pages, picture
   and texture options, 3-D). 6–10 h. **Beta blocker.**
 - **File tab depth** (#76 landed the Backstage): no online templates, cloud places, printer
@@ -332,9 +337,11 @@ Detail in [hardware-parity.md](hardware-parity.md).
 
 Detail in [localization-parity.md](localization-parity.md).
 
-- **English only, no string catalog** (#15, #30; Ukrainian PR #34 open). PowerPoint for Mac ships
-  26 languages. Infrastructure 8–14 h, then 3–16 h per language plus native review. Beta needs the
-  infrastructure and at least Simplified Chinese, Spanish, French, German and Japanese (~30–45 h).
+- **English and German only** (#15, #30; Ukrainian PR #34 open). The interface reads the shared
+  craft-i18n catalogs and follows the system language; German covers the ribbon, menus, palette,
+  status bar, File tab, dialogs and panes. PowerPoint for Mac ships 26 languages: 3–16 h per
+  language plus native review. Beta needs at least Simplified Chinese, Spanish, French and Japanese
+  as well (~25–40 h).
 - **Hangul in the interface needs an installed Korean font** (#101). craft-fonts has no Korean face
   (Noto CJK is excluded by the asset policy), so the web build draws Korean file names, notes and
   outline text as boxes; desktop borrows Malgun Gothic, Apple SD Gothic Neo or Noto Sans CJK.
@@ -385,6 +392,14 @@ not in the ranked list above and they do not move the parity scores.
   moving (the canvas's 0.55 s verdict) and a hold-then-drag selection cannot be driven from a
   development machine. Chords, mouse hover, wheel and right-click need a keyboard and mouse attached.
   The on-device pass is the owner's, on a real finger.
+- **The slide sorter has no finger-drag pan**: the port's row arbitration (`touch_row`: an early
+  finger move pans the list, a still hold grabs the tile for a drag) and the sorter's forced
+  drag-to-scroll lived on its own scroll area; upstream rewrote the sorter onto craft's `TileGrid`,
+  whose scroll inputs are wheel notches, a middle-button latch and its scroll bar, so the
+  arbitration has no landing spot there and `touch_row` has no call sites left. On a touch-only
+  tablet the sorter moves only by dragging its scroll bar (the window's fingertip band still
+  reaches it), and whether `TileGrid` gives a finger a tile drag needs checking on a real finger.
+  Re-establishing the finger pan is the work. 4–8 h.
 - **Shared storage only behind Android's "All files access" grant**; Android 10 targets scoped
   storage, so nothing outside the app is offered there at all. Android's design, not a bug.
 - **Browse shows type glyphs, not thumbnails**: PowerPoint's Browse dialog thumbnails the files
@@ -403,8 +418,10 @@ not in the ranked list above and they do not move the parity scores.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-06 | trivial | Android's Platforms section gains an entry: the slide sorter lost its finger-drag arbitration when upstream rewrote the sorter onto craft's `TileGrid` (wheel notches, a middle-button latch and its scroll bar are its scroll inputs; the port's `touch_row` has no landing spot there and no call sites remain); ranked list and parity scores unchanged |
 | 2026-11-09 | trivial | Android's Platforms section: Browse answers PowerPoint's View dropdown (List and Small/Medium/Large icons) with type glyphs, and a new entry records that DeckCraft glyphs entries instead of thumbnailing files and opens at List; the release APK is built by `cargo xtask apk` (cargo-apk plus the activity glue's dex, which registers Android's back callback and records Back for DeckCraft's loop, bound over JNI because JNI's name lookup cannot see a library the framework loaded), and Back dismissing a dialog is checked on a Tab S11; a further entry notes that finger drags, holds and hold-then-drag selections can only be checked by a person on a real finger — adb injects a mouse, and `input -d` on the tablet's own touchscreen delivers nothing. Ranked list and parity scores unchanged |
 | 2026-11-08 | trivial | Android port shortfalls recorded as a Platforms section (software-only decode, no store package or update check, shared storage behind the grant, clipboard text only, no single-instance forwarding, print and photo album unchanged). Not PowerPoint gaps: ranked list and scores unchanged |
+| 2026-10-26 | trivial | The engine and UI soaks fail if resident memory grows by more than 256 MiB after warm-up (through `memory-stats`: Linux, Windows and macOS; only Linux runs in CI) |
 | 2026-11-02 | trivial | Run alternate-language metadata now survives native and PPTX saves; UI and proofing gaps remain; scores unchanged |
 | 2026-11-02 | trivial | PPTX reflection geometry is retained through native and PPTX resaves; no rendering parity claim |
 | 2026-11-02 | trivial | Reused slide geometry and content scale to the destination; picker thumbnails remain the reuse gap |

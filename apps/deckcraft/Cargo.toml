@@ -16,9 +16,11 @@ crate-type = ["rlib"]
 workspace = true
 
 [dependencies]
+craft-nightly = { workspace = true }
 deckcraft-engine = { workspace = true }
 deckcraft-ui-egui = { workspace = true }
 deckcraft-media = { workspace = true }
+craft = { workspace = true, features = ["ui-app", "window", "gpu-startup", "quit", "dialogs", "platform", "platform-clipboard-system", "automation", "settings", "font-catalog"] }
 # The features every host shares. The desktop-only extras live in the desktop target block below:
 # AccessKit and the OS clipboard have no Android backend, and Wayland/X11 don't exist on a phone.
 # Android selects its NativeActivity backend in its own block.
@@ -27,6 +29,7 @@ egui = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }
+thiserror = { workspace = true }
 
 [build-dependencies]
 # Icon + VERSIONINFO for deckcraft.exe; build.rs only uses it when the target is Windows.
@@ -41,8 +44,6 @@ cpal = "0.16"
 # Native file dialogs (Open, Save As, pick picture/audio/video/theme): rfd does not compile for
 # Android; there the dialog requests answer cancelled until the in-app file browser (a later step).
 rfd = { workspace = true }
-# The system clipboard beyond egui's text (pictures, HTML): arboard has no Android backend either.
-arboard = { workspace = true, features = ["image-data"] }
 image = { workspace = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
@@ -57,12 +58,12 @@ eframe = { workspace = true, features = ["accesskit", "clipboard", "links", "way
 android-activity = { version = "0.6", default-features = false, features = ["native-activity"] }
 eframe = { workspace = true, features = ["android-native-activity"] }
 
+[target.'cfg(windows)'.dependencies]
+# An explicit AppUserModelID for DeckCraft Nightly, so its taskbar group and toasts are not stable's.
+winsafe = { version = "0.0.29", features = ["user", "shell"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
-# Finder double-click, Open With, Dock drops and `open -a DeckCraft deck.pptx` arrive as a
-# kAEOpenDocuments Apple event, which winit 0.30 doesn't handle. This audited crate (also used by
-# GridCraft, PdfCraft and PhotoCraft) registers the handler (Objective-C interop needs unsafe, which
-# our workspace forbids) behind a safe API. Pinned exactly: review the diff before bumping.
-fmv-macos-events = "=0.1.0"
+craft = { workspace = true, features = ["platform-apple-events"] }
 
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))'.dependencies]
 # X11 display listing and the forced-X11 event loop (see lib.rs); neither exists on Android.
