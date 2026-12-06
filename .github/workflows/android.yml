@@ -117,9 +117,11 @@ jobs:
           yes | "$manager" --sdk_root="$sdk" --licenses > /dev/null 2>&1 || true
           "$manager" --sdk_root="$sdk" --install \
             "platforms;android-$ANDROID_API" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK" > /dev/null
-          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=$sdk/ndk/$ANDROID_NDK" >> "$GITHUB_ENV"
-          echo "SDK_TOOLS=$sdk/build-tools/$ANDROID_BUILD_TOOLS" >> "$GITHUB_ENV"
+          {
+            echo "ANDROID_HOME=$sdk"
+            echo "ANDROID_NDK_HOME=$sdk/ndk/$ANDROID_NDK"
+            echo "SDK_TOOLS=$sdk/build-tools/$ANDROID_BUILD_TOOLS"
+          } >> "$GITHUB_ENV"
 
       - name: Install cargo-apk
         run: cargo install cargo-apk --locked --version "$CARGO_APK_VERSION"
