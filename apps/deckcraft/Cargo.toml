@@ -20,7 +20,7 @@ craft-nightly = { workspace = true }
 deckcraft-engine = { workspace = true }
 deckcraft-ui-egui = { workspace = true }
 deckcraft-media = { workspace = true }
-craft = { workspace = true, features = ["ui-app", "window", "gpu-startup", "quit", "dialogs", "platform", "platform-clipboard-system", "automation", "settings", "font-catalog"] }
+craft = { workspace = true, features = ["ui-app", "window", "gpu-startup", "quit", "dialogs", "platform", "automation", "settings", "font-catalog"] }
 # The features every host shares. The desktop-only extras live in the desktop target block below:
 # AccessKit and the OS clipboard have no Android backend, and Wayland/X11 don't exist on a phone.
 # Android selects its NativeActivity backend in its own block.
@@ -51,6 +51,9 @@ image = { workspace = true }
 # the app; the egui 0.37 migration (#1350) dropped it from this list. AccessKit speaks to screen
 # readers through desktop backends and `links` opens browser windows; neither exists on Android.
 eframe = { workspace = true, features = ["accesskit", "clipboard", "links", "wayland", "x11"] }
+# The OS clipboard behind craft's copy and paste commands runs on arboard, which has no Android
+# backend; Android keeps the runtime's own clipboard instead (see lib.rs).
+craft = { workspace = true, features = ["platform-clipboard-system"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # The NativeActivity backend eframe drives its Android event loop with. android-activity 0.6 is

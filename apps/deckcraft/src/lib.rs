@@ -51,6 +51,7 @@ use craft::behavior::placement::Defaults;
 use craft::dialogs::service::{FilePanels, FileService};
 use craft::host::target::{Backend, ShellInfo};
 use craft::host::{AppInfo, Host, Wake};
+#[cfg(not(target_os = "android"))]
 use craft::platform::clipboard::{Clipboard, ClipboardImage, SystemClipboard};
 use craft::platform::logs::{self, LogNames};
 use craft::platform::open::FileIntake;
@@ -168,6 +169,7 @@ fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, control: bool, laun
     if control { agents.launched_with_control(launched.map(|l| l.addr.port())) } else { agents }
 }
 
+#[cfg(not(target_os = "android"))]
 fn decode_png(bytes: &[u8]) -> Option<ClipboardImage> {
     let rgba = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?.into_rgba8();
     Some(ClipboardImage { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
@@ -550,8 +552,11 @@ fn launch(
                 .placement(spec.placement)
                 .system(SystemReader::start(move || appearance_wake.wake()))
                 .app_id(spec.app_id)
-                .frame(decision)
-                .clipboard(Clipboard::new(SystemClipboard::new().decoder(decode_png)));
+                .frame(decision);
+            // arboard, the OS clipboard behind craft's copy and paste, has no Android backend;
+            // without a host clipboard the runtime serves copy and paste from its own instead.
+            #[cfg(not(target_os = "android"))]
+            let install = install.clipboard(Clipboard::new(SystemClipboard::new().decoder(decode_png)));
             let settings = if std::env::var_os("DECKCRAFT_NO_PREFS").is_some() {
                 Location::Memory
             } else {
@@ -667,6 +672,25 @@ mod tests {
             lines.iter().any(|l| l.contains("android-native-activity")),
             "Android must select eframe's android-native-activity backend: {lines:?}"
         );
+    }
+
+    /// arboard — the OS clipboard behind craft's copy and paste commands — has no Android backend,
+    /// and `platform-clipboard-system` is the feature that pulls it in. The feature must stay in a
+    /// desktop-only target block, not on the craft line every host shares, or the Android build
+    /// fails on arboard. Nothing on the PR's CI builds Android, so this manifest check is the guard.
+    #[test]
+    fn the_system_clipboard_feature_stays_desktop_only() {
+        let manifest = include_str!("../Cargo.toml");
+        let lines: Vec<&str> = manifest.lines().map(str::trim_start).filter(|l| l.starts_with("craft = ")).collect();
+        let shared: &&str = lines
+            .iter()
+            .find(|l| l.contains("\"ui-app\"") && l.contains("\"window\""))
+            .unwrap_or_else(|| panic!("the shared craft line must exist: {lines:?}"));
+        assert!(
+            !shared.contains("platform-clipboard-system"),
+            "platform-clipboard-system pulls in arboard, which has no Android backend; it belongs in a desktop-only target block, not the line every host shares: {lines:?}"
+        );
+        assert!(lines.iter().any(|l| l.contains("platform-clipboard-system")), "desktop must keep the system clipboard in a target block: {lines:?}");
     }
 
     /// Android resolves the app-private storage once, before anything reads it; folders hang off
